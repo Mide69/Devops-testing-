@@ -1,0 +1,4 @@
+# DEMO-FLAW #4 (dependency / SCA scanning -> pip-audit):
+# Flask 2.0.0 pulls in old Werkzeug with known CVEs. pip-audit will flag it.
+# Bump to a current version to clear the finding.
+Flask==2.0.0

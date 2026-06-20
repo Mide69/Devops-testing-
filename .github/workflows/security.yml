@@ -1,0 +1,79 @@
+name: security-checks
+
+# GATE 2 — runs in CI on every push and PR. This is the real enforcement point:
+# branch protection makes these checks required, so nothing merges while red.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write   # lets us upload SARIF to the GitHub Security tab
+
+jobs:
+  # 1) Secret scanning ------------------------------------------------------
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: gitleaks (hardcoded secrets)
+        uses: gitleaks/gitleaks-action@v2
+
+  # 2) SAST — static analysis of our own source ----------------------------
+  sast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install bandit
+      - name: bandit (Python SAST)
+        run: bandit -r app
+
+  # 3) SCA — known CVEs in our dependencies --------------------------------
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pip-audit
+      - name: pip-audit (dependency CVEs)
+        run: pip-audit -r app/requirements.txt
+
+  # 4) IaC scanning — Terraform + Dockerfile misconfig ---------------------
+  iac:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: checkov (IaC misconfiguration)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: .
+          quiet: true
+          soft_fail: false
+
+  # 5) Container image scanning — only after IaC passes ---------------------
+  image:
+    needs: [iac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t demo:${{ github.sha }} .
+      - name: trivy (image vulnerabilities)
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: demo:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"      # fail the build on HIGH/CRITICAL
+
+  # GATE 3 — deploy only runs if every check above is green ----------------
+  deploy:
+    needs: [secrets, sast, dependencies, iac, image]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "All security gates passed — safe to deploy here."
